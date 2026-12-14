@@ -51,7 +51,11 @@ public class RIB {
                 .computeIfAbsent(route.getRouterIdList(), k -> Collections.synchronizedList(new ArrayList<>())).add(route);
     }
     public void removeBgpRoute( BGPRoute route) {
-        bgpRoutes.get(route.getNetwork()).remove(route);
+        if(bgpRoutes.containsKey(route.getNetwork())){
+            if(bgpRoutes.get(route.getNetwork()).containsKey(route.getRouterIdList())){
+                bgpRoutes.get(route.getNetwork()).get(route.getRouterIdList()).remove(route);
+            }
+        }
     }
     public Map<IP, Map<Subnet,List<Route>>> getStaticRoutes() {
         return staticRoutes;

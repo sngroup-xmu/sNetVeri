@@ -165,7 +165,7 @@ public class BGP {
 
                 if (aggPolicy.isDetailSuppress()) {
                    Policy policy= context.getPolicy(aggPolicy.getSuppressPolicyId());
-                   if(policy.routePolicy(aggRoute)){
+                   if(policy.routePolicy(route)){
                        route.setAdvertise(false);
                    }
                 }

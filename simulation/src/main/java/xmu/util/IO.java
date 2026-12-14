@@ -1,7 +1,6 @@
 package xmu.util;
 
 
-
 import xmu.network.Context;
 import xmu.network.others.IP;
 import xmu.network.others.Subnet;
@@ -23,8 +22,11 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
-
-
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.io.UncheckedIOException;
 public class IO {
 
     public static void writeNode(String filePath,Context context){
@@ -113,19 +115,29 @@ public class IO {
         for (Map.Entry<IP,List<BGPRoute>> entry : ecmpBgpRoutes.entrySet()) {
             IP routerId=entry.getKey();
             List<BGPRoute> routes=entry.getValue();
-            if(node.rib.getDirectRoutes().containsKey(routerId)){
-                if(node.rib.getDirectRoutes().get(routerId).containsKey(subnet)){
-                    continue;
-                }
+            boolean hasDirect = node.rib.getDirectRoutes()
+                    .getOrDefault(routerId, Collections.emptyMap())
+                    .containsKey(subnet);
+            boolean hasStatic = node.rib.getStaticRoutes()
+                    .getOrDefault(routerId, Collections.emptyMap())
+                    .containsKey(subnet);
+
+            if (hasDirect || hasStatic) {
+                continue;
             }
-            else if(node.rib.getStaticRoutes().containsKey(routerId)){
-                if(node.rib.getStaticRoutes().get(routerId).containsKey(subnet)){
-                    continue;
-                }
-            }
+//            if(node.rib.getDirectRoutes().containsKey(routerId)){
+//                if(node.rib.getDirectRoutes().get(routerId).containsKey(subnet)){
+//                    continue;
+//                }
+//            }
+//            if(node.rib.getStaticRoutes().containsKey(routerId)){
+//                if(node.rib.getStaticRoutes().get(routerId).containsKey(subnet)){
+//                    continue;
+//                }
+//            }
             for (BGPRoute route : routes) {
                 if(!route.getRemoteRouterIdList().isEmpty()){
-                    Node remoteNode=context.getNode(route.getRemoteRouterIdList().getMinRouterId());
+                    Node  remoteNode = context.getNode(route.getRemoteRouterIdList().getMinRouterId());
                     if(compressedRoutes.containsKey(remoteNode.getNodeId())){
                         Route compressedRoute=compressedRoutes.get(remoteNode.getNodeId());
                         compressedRoute.getRouterIdList().add(routerId);
@@ -137,6 +149,7 @@ public class IO {
                 }
             }
         }
+
         Map<RouterIDs,List<Integer>> compressedResults=new HashMap<>();
         for (Map.Entry<Integer,Route> entry : compressedRoutes.entrySet()) {
             Route route=entry.getValue();
@@ -145,7 +158,71 @@ public class IO {
         }
         return compressedResults;
     }
+    public static void writeLocalAggregateRoutes(
+            String filePath, Context context) {
+        try {
+            Path routesDirPath = Paths.get(filePath, "routes");
+            Files.createDirectories(routesDirPath);
 
+            for (Node node : context.getNodeMap().values()) {
+                List<BGPRoute> activeRoutes =
+                        node.rib.getAggregationBGPRoutes().values().stream()
+                                .filter(route -> route.isAdvertise()
+                                        && !route.getRouterIdList().isEmpty())
+                                .collect(Collectors.toList());
+
+                if (activeRoutes.isEmpty()) {
+                    continue;
+                }
+
+                Path routesPath =
+                        routesDirPath.resolve("Node" + node.getNodeId());
+                boolean needsHeader = !Files.exists(routesPath)
+                        || Files.size(routesPath) == 0;
+
+                try (BufferedWriter writer = new BufferedWriter(
+                        new FileWriter(routesPath.toFile(), true))) {
+
+                    if (needsHeader) {
+                        writer.write("[\n");
+                    }
+
+                    for (BGPRoute route : activeRoutes) {
+                        Subnet subnet = route.getNetwork();
+
+                        writer.write("  {\n");
+                        writer.write("    \"action\": \"NULL\",\n");
+                        writer.write("    \"prefix\": \""
+                                + subnet.getBaseAddress() + "\",\n");
+                        writer.write("    \"prefix_len\": "
+                                + subnet.getPrefixLength() + ",\n");
+
+                        writer.write("    \"nexthop_infs\": [],\n");
+//                        writer.write("        \"Node" + node.getNodeId()
+//                                + "->Node" + node.getNodeId() + "\"\n");
+//                        writer.write("    ],\n");
+
+                        writer.write("    \"devices\": [\n");
+
+                        Iterator<IP> iterator = route.getRouterIdList()
+                                .getRouterIdList().iterator();
+
+                        while (iterator.hasNext()) {
+                            IP routerId = iterator.next();
+                            writer.write("        \""
+                                    + context.getDeviceIP(routerId) + "\"");
+                            writer.write(iterator.hasNext() ? ",\n" : "\n");
+                        }
+                        writer.write("    ]\n");
+                        writer.write("  },\n");
+                    }
+                }
+            }
+        } catch (IOException e) {
+            throw new RuntimeException(
+                    "Failed to write local aggregate routes", e);
+        }
+    }
     public static void writePacketSpace(String filePath,Context context)
     {
         try {
@@ -166,7 +243,7 @@ public class IO {
                 }
                 for(Node node:context.getNodeMap().values()){
                     Map<IP, Map<Subnet,List<Route>>> directRoutes=node.rib.getDirectRoutes();
-                    Map<IP, Map<Subnet,List<Route>>> staticRoutes=node.rib.getStaticRoutes();
+//                    Map<IP, Map<Subnet,List<Route>>> staticRoutes=node.rib.getStaticRoutes();
                     for (Map.Entry<IP,Map<Subnet,List<Route>>> entry : directRoutes.entrySet()) {
                         IP routerId=entry.getKey();
                         Map<Subnet,List<Route>> routes=entry.getValue();
@@ -175,6 +252,7 @@ public class IO {
                             for (Route route : sortedRoutes) {
                                 String preifix=route.getDestination().getBaseAddress().toString();
                                 if (!context.getAllBgpPrefix().containsKey(route.getDestination())) continue;
+//                                if(route.getInterfaceId()==Context.NULL0_INTERFACE_ID) continue;
                                 int prefixLength=route.getDestination().getPrefixLength();
                                 IP deviceIp=context.getDeviceIP(routerId);
 
@@ -187,29 +265,29 @@ public class IO {
                             }
                         }
                     }
-                    for (Map.Entry<IP,Map<Subnet,List<Route>>> entry : staticRoutes.entrySet()) {
-                        IP routerId=entry.getKey();
-                        Map<Subnet,List<Route>> routes=entry.getValue();
-                        for (Map.Entry<Subnet,List<Route>> routeEntry : routes.entrySet()) {
-                            if(directRoutes.containsKey(routerId)&&directRoutes.get(routerId).containsKey(routeEntry.getKey())){
-                                continue;
-                            }
-                            List<Route> sortedRoutes=routeEntry.getValue().stream().sorted().collect(Collectors.toList());
-                            for (Route route : sortedRoutes) {
-                                String preifix=route.getDestination().getBaseAddress().toString();
-                                if (!context.getAllBgpPrefix().containsKey(route.getDestination())) continue;
-                                int prefixLength=route.getDestination().getPrefixLength();
-                                IP deviceIp=context.getDeviceIP(routerId);
-                                writer.write("  {\n");
-                                writer.write("    \"prefix\": \"" + preifix + "\",\n");
-                                writer.write("    \"prefix_len\": " + prefixLength + ",\n");
-                                writer.write("    \"host_name\": \"Node"+node.getNodeId()+"\",\n");
-                                writer.write("    \"device_name\": \"" + deviceIp.toString() + "\"\n");
-                                writer.write("  },\n");
-                            }
-                        }
-
-                    }
+//                    for (Map.Entry<IP,Map<Subnet,List<Route>>> entry : staticRoutes.entrySet()) {
+//                        IP routerId=entry.getKey();
+//                        Map<Subnet,List<Route>> routes=entry.getValue();
+//                        for (Map.Entry<Subnet,List<Route>> routeEntry : routes.entrySet()) {
+//                            if(directRoutes.containsKey(routerId)&&directRoutes.get(routerId).containsKey(routeEntry.getKey())){
+//                                continue;
+//                            }
+//                            List<Route> sortedRoutes=routeEntry.getValue().stream().sorted().collect(Collectors.toList());
+//                            for (Route route : sortedRoutes) {
+//                                String preifix=route.getDestination().getBaseAddress().toString();
+//                                if (!context.getAllBgpPrefix().containsKey(route.getDestination())) continue;
+//                                int prefixLength=route.getDestination().getPrefixLength();
+//                                IP deviceIp=context.getDeviceIP(routerId);
+//                                writer.write("  {\n");
+//                                writer.write("    \"prefix\": \"" + preifix + "\",\n");
+//                                writer.write("    \"prefix_len\": " + prefixLength + ",\n");
+//                                writer.write("    \"host_name\": \"Node"+node.getNodeId()+"\",\n");
+//                                writer.write("    \"device_name\": \"" + deviceIp.toString() + "\"\n");
+//                                writer.write("  },\n");
+//                            }
+//                        }
+//
+//                    }
                 }
             }
         }catch (IOException e) {
@@ -276,12 +354,12 @@ public class IO {
                             IP deviceIp=context.getDeviceIP(ip);
                             map.forEach((subnet,routes)->{
                                routes.forEach(route->{
-                                   IP nexthop=route.getNextHop();
-                                   pnode.getPeerList().forEach((remoteIP,peer)->{
-                                   if(peer.getLocalInterfaceIp().equals(nexthop)){
+//                                   IP nexthop=route.getNextHop();
+//                                   pnode.getPeerList().forEach((remoteIP,peer)->{
+//                                   if(peer.getLocalInterfaceIp().equals(nexthop)){
 //                                       IP remoteRouterId=context.getRouterId(remoteIP);
 //                                       int remoteNodeId=context.getNode(remoteRouterId).getNodeId();
-                                       if (!context.getAllBgpPrefix().containsKey(route.getDestination())) return;
+//                                       if (!context.getAllBgpPrefix().containsKey(route.getDestination())) return;
                                        try {
                                            writer.write("  {\n");
                                            writer.write("    \"action\": \"ANY\",\n");
@@ -299,8 +377,8 @@ public class IO {
                                        } catch (IOException e) {
                                            throw new RuntimeException(e);
                                        }
-                                   }
-                                   });
+//                                   }
+//                                   });
                                });
                             });
                         });
@@ -308,32 +386,49 @@ public class IO {
                             IP deviceIp=context.getDeviceIP(ip);
                             map.forEach((subnet,routes)->{
                                 routes.forEach(route->{
-                                    IP nexthop=route.getNextHop();
-                                    pnode.getPeerList().forEach((remoteIP,peer)->{
-                                        if(peer.getLocalInterfaceIp().equals(nexthop)){
-//                                       IP remoteRouterId=context.getRouterId(remoteIP);
-//                                       int remoteNodeId=context.getNode(remoteRouterId).getNodeId();
-                                       if (!node.rib.getDirectRoutes().containsKey(ip)||!node.rib.getDirectRoutes().get(ip).containsKey(route.getDestination())) return;
-                                       if (!context.getAllBgpPrefix().containsKey(route.getDestination())) return;
-                                            try {
-                                                writer.write("  {\n");
-                                                writer.write("    \"action\": \"ANY\",\n");
-                                                writer.write("    \"prefix\": \"" + route.getDestination().getBaseAddress().toString() + "\",\n");
-                                                writer.write("    \"prefix_len\": " + route.getDestination().getPrefixLength() + ",\n");
-
-                                                // nexthop_infs
-                                                writer.write("    \"nexthop_infs\": [\n");
-                                                writer.write("        \"" + "Node" + node.getNodeId() + "->" + "Node" + node.getNodeId()  + "\"\n");
-                                                writer.write("    ],\n");
-                                                writer.write("    \"devices\": [\n");
-                                                writer.write("        \"" + deviceIp + "\"\n");
-                                                writer.write("    ]\n");
-                                                writer.write("  },\n");
-                                            } catch (IOException e) {
-                                                throw new RuntimeException(e);
-                                            }
+                                    if (route.getInterfaceId() == Context.NULL0_INTERFACE_ID) {
+                                        try {
+                                            writer.write("  {\n");
+                                            writer.write("    \"action\": \"NULL\",\n");
+                                            writer.write("    \"prefix\": \"" + route.getDestination().getBaseAddress().toString() + "\",\n");
+                                            writer.write("    \"prefix_len\": " + route.getDestination().getPrefixLength() + ",\n");
+                                            writer.write("    \"nexthop_infs\": [],\n");
+                                            writer.write("    \"devices\": [\n");
+                                            writer.write("        \"" + deviceIp + "\"\n");
+                                            writer.write("    ]\n");
+                                            writer.write("  },\n");
+                                        } catch (IOException e) {
+                                            throw new RuntimeException(e);
                                         }
-                                    });
+                                    }
+                                    else{
+                                        IP nexthop=route.getNextHop();
+                                        pnode.getPeerList().forEach((remoteIP,peer)->{
+                                            if (matchesStaticNextHop(peer, nexthop)) {
+                                                IP remoteRouterId=context.getRouterId(remoteIP);
+                                                int remoteNodeId=context.getNode(remoteRouterId).getNodeId();
+                                                if (node.rib.getDirectRoutes().containsKey(ip)&&node.rib.getDirectRoutes().get(ip).containsKey(route.getDestination())) return;
+//                                              if (!context.getAllBgpPrefix().containsKey(route.getDestination())) return;
+                                                try {
+                                                    writer.write("  {\n");
+                                                    writer.write("    \"action\": \"ANY\",\n");
+                                                    writer.write("    \"prefix\": \"" + route.getDestination().getBaseAddress().toString() + "\",\n");
+                                                    writer.write("    \"prefix_len\": " + route.getDestination().getPrefixLength() + ",\n");
+
+                                                    // nexthop_infs
+                                                    writer.write("    \"nexthop_infs\": [\n");
+                                                    writer.write("        \"" + "Node" + node.getNodeId() + "->" + "Node" + remoteNodeId + "\"\n");
+                                                    writer.write("    ],\n");
+                                                    writer.write("    \"devices\": [\n");
+                                                    writer.write("        \"" + deviceIp + "\"\n");
+                                                    writer.write("    ]\n");
+                                                    writer.write("  },\n");
+                                                } catch (IOException e) {
+                                                    throw new RuntimeException(e);
+                                                }
+                                            }
+                                        });
+                                    }
                                 });
                             });
                         });
@@ -391,5 +486,142 @@ public class IO {
 
     }
 
+    private static boolean matchesStaticNextHop(Peer peer, IP nextHop) {
+        return nextHop != null
+                && !IP.NULL.equals(nextHop)
+                && nextHop.equals(peer.getLocalInterfaceIp());
+    }
 
+    public static void resolveStaticRoutes(String filePath, Context context) {
+
+        ObjectMapper mapper = new ObjectMapper();
+
+        for (Node node : context.getNodeMap().values()) {
+            if (node.rib.getStaticRoutes().isEmpty()) {
+                continue;
+            }
+
+            Path path = Paths.get(filePath, "routes", "Node" + node.getNodeId());
+            try {
+                ArrayNode table = Files.exists(path)
+                        ? (ArrayNode) mapper.readTree(path.toFile())
+                        : mapper.createArrayNode();
+                Set<ObjectNode> additions = new LinkedHashSet<>();
+
+                node.rib.getStaticRoutes().forEach((routerId, bySubnet) -> {
+                    PhysicalNode physical = node.getPhysicalNodeMap().get(routerId);
+                    String device = context.getDeviceIP(routerId).toString();
+
+                    bySubnet.forEach((subnet, routes) -> {
+                        if (node.rib.getDirectRoutes()
+                                .getOrDefault(routerId, Collections.emptyMap())
+                                .containsKey(subnet)) {
+                            return;
+                        }
+
+                        for (Route route : routes) {
+                            if (route.getInterfaceId() == Context.NULL0_INTERFACE_ID) {
+                                continue;
+                            }
+                            boolean matchedPeer = physical.getPeerList().values().stream()
+                                    .anyMatch(peer ->
+                                            matchesStaticNextHop(peer, route.getNextHop()));
+                            if (matchedPeer) {
+                                continue;
+                            }
+
+                            ObjectNode result = resolveStaticRoute(mapper, table, device, route);
+                            if (result != null) {
+                                additions.add(result);
+                            } else {
+//                                System.err.printf(
+//                                        "Unresolved static route: node=Node%d device=%s "
+//                                                + "prefix=%s/%d nextHop=%s%n",
+//                                        node.getNodeId(), device,
+//                                        route.getDestination().getBaseAddress(),
+//                                        route.getDestination().getPrefixLength(),
+//                                        route.getNextHop());
+                            }
+                        }
+                    });
+                });
+
+                if (!additions.isEmpty()) {
+                    additions.forEach(table::add);
+                    Path temp = Files.createTempFile(path.getParent(), "routes-", ".tmp");
+                    try {
+                        mapper.writerWithDefaultPrettyPrinter().writeValue(temp.toFile(), table);
+                        Files.move(temp, path, StandardCopyOption.REPLACE_EXISTING);
+                    } finally {
+                        Files.deleteIfExists(temp);
+                    }
+                }
+            } catch (IOException e) {
+                throw new UncheckedIOException("Failed to resolve static routes in " + path, e);
+            }
+        }
+    }
+    private static ObjectNode resolveStaticRoute(
+            ObjectMapper mapper, ArrayNode table, String device, Route route) {
+
+        IP nextHop = route.getNextHop();
+        if (nextHop == null || IP.NULL.equals(nextHop)) {
+            return null;
+        }
+
+        Subnet host = new Subnet(nextHop, Subnet.LENGTH_MAX);
+        int bestLength = -1;
+        Set<String> ports = new TreeSet<>();
+        boolean matchedNull = false;
+
+        for (JsonNode row : table) {
+            boolean sameDevice = false;
+            for (JsonNode item : row.path("devices")) {
+                if (device.equals(item.asText())) {
+                    sameDevice = true;
+                    break;
+                }
+            }
+            if (!sameDevice) {
+                continue;
+            }
+
+            int length = row.get("prefix_len").asInt();
+            if (length < bestLength) {
+                continue;
+            }
+
+            Subnet prefix = new Subnet(row.get("prefix").asText() + "/" + length);
+            if (!prefix.contains(host, Subnet.LENGTH_MAX, Subnet.LENGTH_MAX)) {
+                continue;
+            }
+
+            if (length > bestLength) {
+                bestLength = length;
+                ports.clear();
+                matchedNull = false;
+            }
+            if ("NULL".equals(row.get("action").asText())) {
+                matchedNull = true;
+            } else {
+                for (JsonNode port : row.path("nexthop_infs")) {
+                    ports.add(port.asText());
+                }
+            }
+        }
+
+        if (bestLength < 0 || (ports.isEmpty() && !matchedNull)) {
+            return null;
+        }
+
+        Subnet destination = route.getDestination();
+        ObjectNode result = mapper.createObjectNode();
+        result.put("action", ports.isEmpty() ? "NULL" : "ANY");
+        result.put("prefix", destination.getBaseAddress().toString());
+        result.put("prefix_len", (int) destination.getPrefixLength());
+        ArrayNode outputPorts = result.putArray("nexthop_infs");
+        ports.forEach(outputPorts::add);
+        result.putArray("devices").add(device);
+        return result;
+    }
 }

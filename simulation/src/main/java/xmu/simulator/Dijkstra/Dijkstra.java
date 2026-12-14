@@ -29,15 +29,29 @@ public class Dijkstra {
         }
         simulate(batchSize,filePath,context.getAllBgpPrefix(),printType,context);
         Map<Subnet,Set<Integer>>allaggPrefix=new HashMap<>();
-        Map<Subnet,Set<Integer>> aggPrefix=hasAggregationRoutes(allaggPrefix,context);
-        while(!aggPrefix.isEmpty()){
+//        Map<Subnet,Set<Integer>> aggPrefix=hasAggregationRoutes(allaggPrefix,context);
+//        while(!aggPrefix.isEmpty()){
+//            System.out.println("start aggregation routes");
+//            simulate(batchSize,filePath,aggPrefix,printType,context);
+//            aggPrefix=hasAggregationRoutes(allaggPrefix,context);
+//        }
+        while (true) {
+            if (printType != CLIParser.WO_PRINT) {
+                TimeStats.recordPrintTime(() ->
+                        IO.writeLocalAggregateRoutes(filePath, context));
+            }
+            Map<Subnet, Set<Integer>> aggPrefix =
+                    hasAggregationRoutes(allaggPrefix, context);
+            if (aggPrefix.isEmpty()) {
+                break;
+            }
             System.out.println("start aggregation routes");
-            simulate(batchSize,filePath,aggPrefix,printType,context);
-            aggPrefix=hasAggregationRoutes(allaggPrefix,context);
+            simulate(batchSize, filePath, aggPrefix, printType, context);
         }
         if(printType!=CLIParser.WO_PRINT) {
             TimeStats.recordPrintTime(() -> IO.writePacketSpace(filePath, context));
             IO.fixJsonFiles(filePath);
+            IO.resolveStaticRoutes(filePath, context);
         }
     }
     public static void simulate(int batchSize, String filePath,Map<Subnet,Set<Integer>> prefix,int printType,  Context context) {
